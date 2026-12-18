@@ -3,7 +3,6 @@ package enginetest
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/phemera-dev/phemera/internal/secret"
 	"github.com/phemera-dev/phemera/internal/secretengine"
@@ -13,18 +12,43 @@ import (
 type FakeEngine struct {
 	// Values holds the stored secrets by reference.
 	Values map[secretengine.Reference][]byte
-	stored int
 	// Fetches counts retrieval attempts.
 	Fetches int
+	// StoreErr, if set, is what Store returns, without storing anything.
+	StoreErr error
+	// DeleteErr, if set, is what Delete returns, without deleting anything.
+	DeleteErr error
+	// BeforeStore, if set, is called at the start of each Store, with the
+	// reference it was given.
+	BeforeStore func(ctx context.Context, reference secretengine.Reference)
+	// AfterStore, if set, is called at the end of each Store, with the
+	// reference it was given, whether Store succeeded or not.
+	AfterStore func(ctx context.Context, reference secretengine.Reference)
 }
 
-// Store saves a secret and returns its reference.
-func (f *FakeEngine) Store(_ context.Context, value secret.Bytes) (secretengine.Reference, error) {
-	f.stored++
-	reference := secretengine.Reference(fmt.Sprintf("reference-%d", f.stored))
+// Store saves a secret under the reference. It returns
+// secretengine.ErrReferenceTaken if it holds a value under the reference.
+func (f *FakeEngine) Store(ctx context.Context, reference secretengine.Reference, value secret.Bytes) error {
+	if f.BeforeStore != nil {
+		f.BeforeStore(ctx, reference)
+	}
+
+	if f.AfterStore != nil {
+		defer f.AfterStore(ctx, reference)
+	}
+
+	if f.StoreErr != nil {
+		return f.StoreErr
+	}
+
+	_, taken := f.Values[reference]
+	if taken {
+		return secretengine.ErrReferenceTaken
+	}
+
 	f.Values[reference] = value.Reveal()
 
-	return reference, nil
+	return nil
 }
 
 // Fetch returns the stored secret.
@@ -41,6 +65,10 @@ func (f *FakeEngine) Fetch(_ context.Context, reference secretengine.Reference) 
 
 // Delete removes the stored secret.
 func (f *FakeEngine) Delete(_ context.Context, reference secretengine.Reference) error {
+	if f.DeleteErr != nil {
+		return f.DeleteErr
+	}
+
 	_, ok := f.Values[reference]
 	if !ok {
 		return secretengine.ErrNotFound
