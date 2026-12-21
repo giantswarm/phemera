@@ -62,8 +62,8 @@ var _ = Describe("WorkerSessionService", func() {
 			})
 		Expect(err).NotTo(HaveOccurred())
 
-		sessions := service.NewAccessSessions(authorizer, data, engines, clk)
-		_, handler := authorityinternalv1connect.NewWorkerSessionServiceHandler(NewWorkerSessionService(sessions),
+		ticketRedemptions := service.NewTicketRedemptions(authorizer, data, engines, clk)
+		_, handler := authorityinternalv1connect.NewWorkerSessionServiceHandler(NewWorkerSessionService(ticketRedemptions),
 			connect.WithInterceptors(validate.NewInterceptor()))
 		server := httptest.NewServer(handler)
 		DeferCleanup(server.Close)
