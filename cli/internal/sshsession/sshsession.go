@@ -1,10 +1,10 @@
-// Package sshsession opens a shell on an SSH host through the phemera
-// ssh-proxy.
+// Package sshsession opens a shell on an SSH host through the session-gateway.
 package sshsession
 
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +15,6 @@ import (
 	"github.com/The127/go-random"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/phemera-dev/phemera/internal/preamble"
 	"github.com/phemera-dev/phemera/internal/secret"
 	"github.com/phemera-dev/phemera/internal/terminal"
 	"github.com/phemera-dev/phemera/internal/ticket"
@@ -25,7 +24,8 @@ const (
 	// The ssh-proxy ignores the user name.
 	userName = "session"
 
-	dialTimeout = 10 * time.Second
+	dialTimeout         = 10 * time.Second
+	sshHandshakeTimeout = 10 * time.Second
 
 	defaultTerminalType = "xterm"
 )
@@ -47,37 +47,40 @@ func (err *ExitError) Error() string {
 	return fmt.Sprintf("the shell ended with status %d", err.Status)
 }
 
-// Run opens a shell through the ssh-proxy at address and relays it to streams
+// Run opens a shell through the session-gateway at address and relays it to streams
 // until the shell ends or ctx ends. When the shell ended with a status other
 // than 0, it returns an *ExitError. If the input is a terminal, the shell gets
 // a terminal of the same size.
 //
-// Run sends the authority's ticket before authenticating with an ephemeral
-// SSH key. It accepts every host key that the ssh-proxy presents.
+// Run sends the authority's ticket over a verified TLS connection to the gateway
+// before authenticating with an ephemeral SSH key inside the tunnel. It accepts
+// every host key that the ssh-proxy presents.
 func Run(ctx context.Context, rnd random.Service, address string, admissionTicket secret.String, streams Streams) error {
+	return runWithTLS(ctx, rnd, address, admissionTicket, streams, &tls.Config{MinVersion: tls.VersionTLS12})
+}
+
+func runWithTLS(ctx context.Context, rnd random.Service, address string, admissionTicket secret.String, streams Streams, tlsConfig *tls.Config) error {
 	if !ticket.ValidID(admissionTicket) {
 		return ticket.ErrInvalid
 	}
 
-	err := run(ctx, rnd, address, admissionTicket, streams)
+	err := run(ctx, rnd, address, admissionTicket, streams, tlsConfig)
 	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
+		return fmt.Errorf("session through the session-gateway at %q: %w", address, ctx.Err())
 	}
 
 	return err
 }
 
-func run(ctx context.Context, rnd random.Service, address string, admissionTicket secret.String, streams Streams) error {
+func run(ctx context.Context, rnd random.Service, address string, admissionTicket secret.String, streams Streams, tlsConfig *tls.Config) error {
 	key, err := generateKey(rnd)
 	if err != nil {
 		return err
 	}
 
-	dialer := net.Dialer{Timeout: dialTimeout}
-
-	connection, err := dialer.DialContext(ctx, "tcp", address)
+	connection, err := dialGateway(ctx, address, admissionTicket, tlsConfig)
 	if err != nil {
-		return fmt.Errorf("connecting to the ssh-proxy: %w", err)
+		return err
 	}
 
 	defer func() {
@@ -90,22 +93,15 @@ func run(ctx context.Context, rnd random.Service, address string, admissionTicke
 	})
 	defer stop()
 
-	_, err = io.WriteString(connection, preamble.Prefix+admissionTicket.Reveal()+"\n")
-	if err != nil {
-		return fmt.Errorf("sending the ticket to the ssh-proxy: %w", err)
-	}
-
-	sshConnection, channels, requests, err := ssh.NewClientConn(connection, address, &ssh.ClientConfig{
+	client, err := newSSHClient(ctx, connection, address, &ssh.ClientConfig{
 		User: userName,
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
 		// The ssh-proxy creates a new host key every time it starts.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // The prototype has no host key to compare with.
-	})
+	}, sshHandshakeTimeout)
 	if err != nil {
-		return fmt.Errorf("logging in to the ssh-proxy: %w", err)
+		return err
 	}
-
-	client := ssh.NewClient(sshConnection, channels, requests)
 
 	defer func() {
 		_ = client.Close()
@@ -121,6 +117,27 @@ func run(ctx context.Context, rnd random.Service, address string, admissionTicke
 	}()
 
 	return relay(ctx, session, streams)
+}
+
+func newSSHClient(ctx context.Context, connection net.Conn, address string, config *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
+	handshake, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stop := context.AfterFunc(handshake, func() { _ = connection.Close() })
+	defer stop()
+
+	sshConnection, channels, requests, err := ssh.NewClientConn(connection, address, config)
+
+	if !stop() || handshake.Err() != nil {
+		_ = connection.Close()
+		err = context.Cause(handshake)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("logging in to the ssh-proxy through the session-gateway at %q: %w", address, err)
+	}
+
+	return ssh.NewClient(sshConnection, channels, requests), nil
 }
 
 func generateKey(rnd random.Service) (ssh.Signer, error) {

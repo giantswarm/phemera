@@ -34,9 +34,7 @@ ssh -p 2222 phemera@127.0.0.1
 
 Its host key is committed in `dev/ssh-host/`, so the host has the same fingerprint for everyone.
 
-`just dev` also starts the ssh-proxy on `127.0.0.1:2022`. The page on the [ssh-proxy](ssh-proxy/index.md) shows how to open a session on the SSH host through it.
-
-`just dev` starts the session-gateway on `127.0.0.1:8443` too. The page on the [session-gateway](session-gateway/index.md) shows how to send it a request.
+`just dev` also starts the session-gateway on `127.0.0.1:8443` and the ssh-proxy on `127.0.0.1:2022`. `phemera connect` gets the session-gateway's address from the authority together with the ticket, so you don't set it in the CLI. The page on the [ssh-proxy](ssh-proxy/index.md) shows how to open a session on the SSH host. The page on the [session-gateway](session-gateway/index.md) shows how to send the session-gateway a request yourself.
 
 ## Run phemera in Kubernetes
 
@@ -48,7 +46,7 @@ just kind
 
 This builds the components' container images, creates the cluster if it doesn't exist yet, installs cert-manager with Helm and deploys everything in `dev/kind/`. After a change, run it again. Note that kind also switches your kubectl context to the new cluster. To delete the cluster, run `just kind-down`. Note that the cluster is a development setup that nobody migrates, so don't expect an existing cluster to still work after you pull changes.
 
-Like `just dev`, the cluster serves the ssh-proxy on `127.0.0.1:2022` and the session-gateway on `127.0.0.1:8443`. The test SSH host runs in the ssh-proxy's pod, so you reach it only through the ssh-proxy.
+Like `just dev`, the cluster serves the session-gateway on `127.0.0.1:8443`, and the authority gives the CLI that address. You can reach the ssh-proxy only from inside the cluster. The test SSH host runs in the ssh-proxy's pod, so you reach it with `phemera connect`.
 
 ## Trust the local CA
 
@@ -199,7 +197,7 @@ just dev-deps
 just test-e2e
 ```
 
-Keep `just dev-deps` running in one terminal and run `just test-e2e` in another. The `phemera connect` test opens a shell on the SSH host that `just dev-deps` serves at `127.0.0.1:2222`. Leave port `2022` free for the test proxy. Stop any proxy started by `just dev` or `just kind` first.
+Keep `just dev-deps` running in one terminal and run `just test-e2e` in another. The `phemera connect` tests use the SSH host that `just dev-deps` serves at `127.0.0.1:2222`. They start their own ssh-proxy on port `12022` and, for the successful connection test, their own session-gateway on port `18443`, so leave both ports free. The test authority gives the CLI the address of this session-gateway, not of the one from `just dev`.
 
 Like `just test-api`, this starts the authority on a database of its own and creates the initial admin. A test finds the authority in `PHEMERA_TEST_AUTHORITY` and the admin's user name and password in `PHEMERA_TEST_USER` and `PHEMERA_TEST_PASSWORD`. If a test needs an empty database, it creates one in `setup` and drops it in `teardown`. `e2e/authority/create-initial-admin.bats` shows how.
 

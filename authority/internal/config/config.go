@@ -18,6 +18,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/phemera-dev/phemera/authority/internal/db/dburl"
+	"github.com/phemera-dev/phemera/internal/hostport"
 	"github.com/phemera-dev/phemera/internal/logging"
 )
 
@@ -30,12 +31,13 @@ const (
 // rawConfig keeps every setting as a string, because environment variables
 // arrive as strings and validate needs the original value for its errors.
 type rawConfig struct {
-	ExternalAPI rawExternalAPI `koanf:"external_api"`
-	InternalAPI rawInternalAPI `koanf:"internal_api"`
-	Metrics     rawMetrics     `koanf:"metrics"`
-	Database    rawDatabase    `koanf:"database"`
-	Login       rawLogin       `koanf:"login"`
-	Log         rawLog         `koanf:"log"`
+	SessionGatewayAddress string         `koanf:"session_gateway_address"`
+	ExternalAPI           rawExternalAPI `koanf:"external_api"`
+	InternalAPI           rawInternalAPI `koanf:"internal_api"`
+	Metrics               rawMetrics     `koanf:"metrics"`
+	Database              rawDatabase    `koanf:"database"`
+	Login                 rawLogin       `koanf:"login"`
+	Log                   rawLog         `koanf:"log"`
 }
 
 type rawExternalAPI struct {
@@ -80,6 +82,7 @@ type rawLog struct {
 
 // tls.crt and tls.key are the file names in a Kubernetes TLS Secret.
 var defaults = rawConfig{
+	SessionGatewayAddress: "127.0.0.1:8443",
 	ExternalAPI: rawExternalAPI{
 		ListenAddress: "127.0.0.1:8080",
 		TLS: rawExternalTLS{
@@ -113,12 +116,14 @@ var defaults = rawConfig{
 
 // Config holds the authority's settings.
 type Config struct {
-	ExternalAPI ExternalAPI
-	InternalAPI InternalAPI
-	Metrics     Metrics
-	Database    Database
-	Login       Login
-	Log         Log
+	// SessionGatewayAddress is the TLS gateway address advertised to clients.
+	SessionGatewayAddress string
+	ExternalAPI           ExternalAPI
+	InternalAPI           InternalAPI
+	Metrics               Metrics
+	Database              Database
+	Login                 Login
+	Log                   Log
 }
 
 // ExternalAPI holds the settings of the server for the external API, which
@@ -236,6 +241,8 @@ func Load(environ []string) (Config, error) {
 func validate(raw rawConfig, set map[string]bool) (Config, error) {
 	v := validator{keys: fieldKeys(&raw), set: set}
 
+	v.check(&raw.SessionGatewayAddress, checkSessionGatewayAddress(raw.SessionGatewayAddress))
+
 	externalListenAddress, err := parseListenAddress(raw.ExternalAPI.ListenAddress)
 	v.check(&raw.ExternalAPI.ListenAddress, err)
 
@@ -271,7 +278,8 @@ func validate(raw rawConfig, set map[string]bool) (Config, error) {
 	}
 
 	return Config{
-		ExternalAPI: ExternalAPI{ListenAddress: externalListenAddress, TLS: externalTLS},
+		SessionGatewayAddress: raw.SessionGatewayAddress,
+		ExternalAPI:           ExternalAPI{ListenAddress: externalListenAddress, TLS: externalTLS},
 		InternalAPI: InternalAPI{
 			ListenAddress:           internalListenAddress,
 			TLS:                     InternalTLS{CertFile: raw.InternalAPI.TLS.CertFile, KeyFile: raw.InternalAPI.TLS.KeyFile},
@@ -389,6 +397,14 @@ func checkDatabaseURL(url string) error {
 	_, err := dburl.Parse(url)
 
 	return err
+}
+
+func checkSessionGatewayAddress(value string) error {
+	if err := hostport.ValidateDialAddress(value); err != nil {
+		return fmt.Errorf("invalid session-gateway address %q: %w", value, err)
+	}
+
+	return nil
 }
 
 func parseListenAddress(value string) (string, error) {
